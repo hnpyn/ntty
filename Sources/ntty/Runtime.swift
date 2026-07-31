@@ -1,0 +1,215 @@
+import AppKit
+import CGhostty
+
+/// Owns the libghostty app instance and bridges its runtime callbacks
+/// to AppKit. ntty is single-window/single-surface by design, so this
+/// is a plain singleton.
+final class Runtime {
+    static var shared: Runtime!
+
+    let app: ghostty_app_t
+    let config: ghostty_config_t
+
+    /// Cell size in points, reported by the core. Used for window
+    /// resize increments.
+    var cellSize: NSSize = .init(width: 1, height: 1)
+
+    init() {
+        // Resources (terminfo, shell integration, themes) live in the
+        // vendored ghostty build. Required before ghostty_init.
+        if getenv("GHOSTTY_RESOURCES_DIR") == nil {
+            var candidates: [URL] = []
+            // App bundle: ntty.app/Contents/Resources/ghostty (terminfo sits
+            // adjacent, which is what the core expects).
+            if let bundled = Bundle.main.resourceURL?.appendingPathComponent("ghostty") {
+                candidates.append(bundled)
+            }
+            // Dev fallback: the vendored build in the repo.
+            let root = URL(fileURLWithPath: #filePath) // .../Sources/ntty/Runtime.swift
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            candidates.append(root.appendingPathComponent("vendor/ghostty/zig-out/share/ghostty"))
+
+            for url in candidates where FileManager.default.fileExists(atPath: url.path) {
+                setenv("GHOSTTY_RESOURCES_DIR", url.path, 1)
+                break
+            }
+        }
+
+        guard ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) == GHOSTTY_SUCCESS else {
+            fatalError("ghostty_init failed")
+        }
+
+        // Config: ~/.config/ntty/config in ghostty syntax, nothing else.
+        guard let cfg = ghostty_config_new() else { fatalError("config_new failed") }
+        let path = NSString(string: "~/.config/ntty/config").expandingTildeInPath
+        if FileManager.default.fileExists(atPath: path) {
+            ghostty_config_load_file(cfg, path)
+        }
+        ghostty_config_finalize(cfg)
+        let diagCount = ghostty_config_diagnostics_count(cfg)
+        for i in 0..<diagCount {
+            let diag = ghostty_config_get_diagnostic(cfg, i)
+            if let msg = diag.message {
+                FileHandle.standardError.write("config: \(String(cString: msg))\n".data(using: .utf8)!)
+            }
+        }
+        self.config = cfg
+
+        var runtime = ghostty_runtime_config_s(
+            userdata: nil,
+            supports_selection_clipboard: false,
+            wakeup_cb: { _ in Runtime.onWakeup() },
+            action_cb: { app, target, action in Runtime.onAction(app, target: target, action: action) },
+            read_clipboard_cb: { ud, loc, state in Runtime.onReadClipboard(ud, location: loc, state: state) },
+            confirm_read_clipboard_cb: { ud, str, state, req in Runtime.onConfirmReadClipboard(ud, string: str, state: state, request: req) },
+            write_clipboard_cb: { ud, loc, content, len, confirm in Runtime.onWriteClipboard(ud, location: loc, content: content, len: len, confirm: confirm) },
+            close_surface_cb: { ud, alive in Runtime.onCloseSurface(ud, processAlive: alive) }
+        )
+        guard let app = ghostty_app_new(&runtime, cfg) else {
+            fatalError("ghostty_app_new failed")
+        }
+        self.app = app
+    }
+
+    func tick() {
+        ghostty_app_tick(app)
+    }
+
+    func setFocus(_ focused: Bool) {
+        ghostty_app_set_focus(app, focused)
+    }
+
+    // MARK: - Helpers
+
+    private static func view(fromSurfaceUserdata ud: UnsafeMutableRawPointer?) -> SurfaceView? {
+        guard let ud else { return nil }
+        return Unmanaged<SurfaceView>.fromOpaque(ud).takeUnretainedValue()
+    }
+
+    private static func view(fromTarget target: ghostty_target_s) -> SurfaceView? {
+        guard target.tag == GHOSTTY_TARGET_SURFACE,
+              let surface = target.target.surface,
+              let ud = ghostty_surface_userdata(surface) else { return nil }
+        return Unmanaged<SurfaceView>.fromOpaque(ud).takeUnretainedValue()
+    }
+
+    // MARK: - Callbacks
+
+    private static func onWakeup() {
+        DispatchQueue.main.async { Runtime.shared?.tick() }
+    }
+
+    private static func onAction(
+        _ app: ghostty_app_t?,
+        target: ghostty_target_s,
+        action: ghostty_action_s
+    ) -> Bool {
+        switch action.tag {
+        case GHOSTTY_ACTION_RENDER:
+            guard target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface else { return false }
+            ghostty_surface_draw(surface)
+            return true
+
+        case GHOSTTY_ACTION_SET_TITLE:
+            guard let view = view(fromTarget: target), let cTitle = action.action.set_title.title else { return false }
+            let title = String(cString: cTitle)
+            DispatchQueue.main.async { view.window?.title = title }
+            return true
+
+        case GHOSTTY_ACTION_CELL_SIZE:
+            let size = action.action.cell_size
+            guard let view = view(fromTarget: target) else { return false }
+            DispatchQueue.main.async {
+                let scale = view.window?.backingScaleFactor ?? 2
+                let points = NSSize(width: CGFloat(size.width) / scale, height: CGFloat(size.height) / scale)
+                Runtime.shared.cellSize = points
+                view.window?.contentResizeIncrements = points
+            }
+            return true
+
+        case GHOSTTY_ACTION_INITIAL_SIZE:
+            let size = action.action.initial_size
+            guard let view = view(fromTarget: target) else { return false }
+            // Reported in points; core already accounts for content scale.
+            DispatchQueue.main.async {
+                guard let window = view.window else { return }
+                window.setContentSize(NSSize(width: CGFloat(size.width), height: CGFloat(size.height)))
+                window.center()
+            }
+            return true
+
+        case GHOSTTY_ACTION_MOUSE_SHAPE:
+            guard let view = view(fromTarget: target) else { return false }
+            let shape = action.action.mouse_shape
+            DispatchQueue.main.async { view.setMouseShape(shape) }
+            return true
+
+        case GHOSTTY_ACTION_MOUSE_VISIBILITY:
+            return true // ignore for now
+
+        case GHOSTTY_ACTION_RING_BELL:
+            DispatchQueue.main.async { NSSound.beep() }
+            return true
+
+        case GHOSTTY_ACTION_QUIT, GHOSTTY_ACTION_CLOSE_WINDOW, GHOSTTY_ACTION_CLOSE_TAB:
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+            return true
+
+        default:
+            return false
+        }
+    }
+
+    private static func onReadClipboard(
+        _ ud: UnsafeMutableRawPointer?,
+        location: ghostty_clipboard_e,
+        state: UnsafeMutableRawPointer?
+    ) -> Bool {
+        guard let view = view(fromSurfaceUserdata: ud), let surface = view.surface else { return false }
+        guard let str = NSPasteboard.general.string(forType: .string) else { return false }
+        str.withCString { ptr in
+            ghostty_surface_complete_clipboard_request(surface, ptr, state, false)
+        }
+        return true
+    }
+
+    private static func onConfirmReadClipboard(
+        _ ud: UnsafeMutableRawPointer?,
+        string: UnsafePointer<CChar>?,
+        state: UnsafeMutableRawPointer?,
+        request: ghostty_clipboard_request_e
+    ) {
+        // M0: trust local usage, auto-confirm. Revisit for a prompt later.
+        guard let view = view(fromSurfaceUserdata: ud), let surface = view.surface, let string else { return }
+        ghostty_surface_complete_clipboard_request(surface, string, state, true)
+    }
+
+    private static func onWriteClipboard(
+        _ ud: UnsafeMutableRawPointer?,
+        location: ghostty_clipboard_e,
+        content: UnsafePointer<ghostty_clipboard_content_s>?,
+        len: Int,
+        confirm: Bool
+    ) {
+        guard let content, len > 0 else { return }
+        // Only text/plain matters for us.
+        for i in 0..<len {
+            let item = content[i]
+            guard let mime = item.mime, let data = item.data else { continue }
+            if String(cString: mime) == "text/plain" {
+                let str = String(cString: data)
+                DispatchQueue.main.async {
+                    NSPasteboard.general.declareTypes([.string], owner: nil)
+                    NSPasteboard.general.setString(str, forType: .string)
+                }
+                return
+            }
+        }
+    }
+
+    private static func onCloseSurface(_ ud: UnsafeMutableRawPointer?, processAlive: Bool) {
+        DispatchQueue.main.async { NSApp.terminate(nil) }
+    }
+}

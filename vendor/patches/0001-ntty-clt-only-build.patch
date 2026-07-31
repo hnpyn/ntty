@@ -1,0 +1,138 @@
+diff --git a/build.zig b/build.zig
+index c371119..14c544e 100644
+--- a/build.zig
++++ b/build.zig
+@@ -190,6 +190,14 @@ pub fn build(b: *std.Build) !void {
+         const lib_shared = try buildpkg.GhosttyLib.initShared(b, &deps);
+         const lib_static = try buildpkg.GhosttyLib.initStatic(b, &deps);
+ 
++        // NTTY PATCH: install the static lib + header on macOS too so
++        // SwiftPM can link it directly without the xcframework packaging
++        // step (which requires full Xcode).
++        if (config.target.result.os.tag.isDarwin()) {
++            lib_shared.installHeader();
++            lib_static.install("libghostty.a");
++        }
++
+         // We shouldn't have this guard but we don't currently
+         // build on macOS this way ironically so we need to fix that.
+         if (!config.target.result.os.tag.isDarwin()) {
+diff --git a/src/build/GhosttyXCFramework.zig b/src/build/GhosttyXCFramework.zig
+index a19dd18..113725f 100644
+--- a/src/build/GhosttyXCFramework.zig
++++ b/src/build/GhosttyXCFramework.zig
+@@ -15,17 +15,21 @@ pub fn init(
+     deps: *const SharedDeps,
+     target: Target,
+ ) !GhosttyXCFramework {
+-    // Universal macOS build
+-    const macos_universal = try GhosttyLib.initMacOSUniversal(b, deps);
+-
+     // Native macOS build
+     const macos_native = try GhosttyLib.initStatic(b, &try deps.retarget(
+         b,
+         Config.genericMacOSTarget(b, null),
+     ));
+ 
++    // NTTY PATCH: universal/iOS libs need full Xcode SDKs; skip them
++    // entirely for native-only builds (CommandLineTools environments).
++    const macos_universal: ?GhosttyLib = switch (target) {
++        .universal => try GhosttyLib.initMacOSUniversal(b, deps),
++        .native => null,
++    };
++
+     // iOS
+-    const ios = try GhosttyLib.initStatic(b, &try deps.retarget(
++    const ios: ?GhosttyLib = if (target == .native) null else try GhosttyLib.initStatic(b, &try deps.retarget(
+         b,
+         b.resolveTargetQuery(.{
+             .cpu_arch = .aarch64,
+@@ -36,7 +40,7 @@ pub fn init(
+     ));
+ 
+     // iOS Simulator
+-    const ios_sim = try GhosttyLib.initStatic(b, &try deps.retarget(
++    const ios_sim: ?GhosttyLib = if (target == .native) null else try GhosttyLib.initStatic(b, &try deps.retarget(
+         b,
+         b.resolveTargetQuery(.{
+             .cpu_arch = .aarch64,
+@@ -71,19 +75,19 @@ pub fn init(
+         .libraries = switch (target) {
+             .universal => &.{
+                 .{
+-                    .library = macos_universal.output,
++                    .library = macos_universal.?.output,
+                     .headers = headers,
+-                    .dsym = macos_universal.dsym,
++                    .dsym = macos_universal.?.dsym,
+                 },
+                 .{
+-                    .library = ios.output,
++                    .library = ios.?.output,
+                     .headers = headers,
+-                    .dsym = ios.dsym,
++                    .dsym = ios.?.dsym,
+                 },
+                 .{
+-                    .library = ios_sim.output,
++                    .library = ios_sim.?.output,
+                     .headers = headers,
+-                    .dsym = ios_sim.dsym,
++                    .dsym = ios_sim.?.dsym,
+                 },
+             },
+ 
+diff --git a/src/build/SharedDeps.zig b/src/build/SharedDeps.zig
+index 86cfecc..65278ba 100644
+--- a/src/build/SharedDeps.zig
++++ b/src/build/SharedDeps.zig
+@@ -498,10 +498,11 @@ pub fn add(
+     if (step.rootModuleTarget().os.tag.isDarwin()) {
+         try @import("apple_sdk").addPaths(b, step);
+ 
+-        const metallib = self.metallib.?;
+-        metallib.output.addStepDependencies(&step.step);
++        // NTTY PATCH: embed the MSL source for runtime compilation
++        // instead of a prebuilt metallib. This removes the build-time
++        // dependency on the Xcode Metal toolchain (CLT-only environments).
+         step.root_module.addAnonymousImport("ghostty_metallib", .{
+-            .root_source_file = metallib.output,
++            .root_source_file = b.path("src/renderer/shaders/shaders.metal"),
+         });
+     }
+ 
+diff --git a/src/renderer/metal/shaders.zig b/src/renderer/metal/shaders.zig
+index 6ae3210..f201c08 100644
+--- a/src/renderer/metal/shaders.zig
++++ b/src/renderer/metal/shaders.zig
+@@ -329,21 +329,21 @@ pub const BgImage = extern struct {
+ fn initLibrary(device: objc.Object) !objc.Object {
+     const start: std.Io.Timestamp = .now(global.io(), .awake);
+ 
+-    const data = try macos.dispatch.Data.create(
++    // NTTY PATCH: the embedded file is MSL source, not a metallib.
++    // Compile it at runtime; Metal caches the result so only the first
++    // launch pays the (small) compile cost.
++    const source = try macos.foundation.String.createWithBytes(
+         @embedFile("ghostty_metallib"),
+-        macos.dispatch.queue.getMain(),
+-        macos.dispatch.Data.DESTRUCTOR_DEFAULT,
++        .utf8,
++        false,
+     );
+-    defer data.release();
++    defer source.release();
+ 
+     var err: ?*anyopaque = null;
+     const library = device.msgSend(
+         objc.Object,
+-        objc.sel("newLibraryWithData:error:"),
+-        .{
+-            data,
+-            &err,
+-        },
++        objc.sel("newLibraryWithSource:options:error:"),
++        .{ source, @as(?*anyopaque, null), &err },
+     );
+     try checkError(err);
+ 
