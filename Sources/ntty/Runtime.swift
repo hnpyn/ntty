@@ -73,6 +73,34 @@ final class Runtime {
         self.app = app
     }
 
+    /// background-opacity from config (1 = fully opaque).
+    var backgroundOpacity: Double {
+        var v: Double = 1
+        let key = "background-opacity"
+        _ = ghostty_config_get(config, &v, key, UInt(key.utf8.count))
+        return v
+    }
+
+    /// window-decoration from config; "none"/"false" hides the titlebar.
+    var windowDecoration: Bool {
+        var v: UnsafePointer<CChar>? = nil
+        let key = "window-decoration"
+        guard ghostty_config_get(config, &v, key, UInt(key.utf8.count)), let v else { return true }
+        switch String(cString: v) {
+        case "none", "false": return false
+        default: return true
+        }
+    }
+
+    /// window-step-resize: only snap resize to cell grid when enabled
+    /// (ghostty default is false; snapping also breaks system Fill/zoom).
+    var windowStepResize: Bool {
+        var v = false
+        let key = "window-step-resize"
+        _ = ghostty_config_get(config, &v, key, UInt(key.utf8.count))
+        return v
+    }
+
     func tick() {
         ghostty_app_tick(app)
     }
@@ -93,6 +121,20 @@ final class Runtime {
               let surface = target.target.surface,
               let ud = ghostty_surface_userdata(surface) else { return nil }
         return Unmanaged<SurfaceView>.fromOpaque(ud).takeUnretainedValue()
+    }
+
+    static func spawnNewInstance() {
+        let url = Bundle.main.bundleURL
+        if url.pathExtension == "app" {
+            let config = NSWorkspace.OpenConfiguration()
+            config.createsNewApplicationInstance = true
+            NSWorkspace.shared.openApplication(at: url, configuration: config)
+        } else {
+            // Dev fallback: bare binary run via swift build.
+            let proc = Process()
+            proc.executableURL = Bundle.main.executableURL
+            try? proc.run()
+        }
     }
 
     // MARK: - Callbacks
@@ -125,7 +167,9 @@ final class Runtime {
                 let scale = view.window?.backingScaleFactor ?? 2
                 let points = NSSize(width: CGFloat(size.width) / scale, height: CGFloat(size.height) / scale)
                 Runtime.shared.cellSize = points
-                view.window?.contentResizeIncrements = points
+                if Runtime.shared.windowStepResize {
+                    view.window?.contentResizeIncrements = points
+                }
             }
             return true
 
@@ -148,6 +192,22 @@ final class Runtime {
 
         case GHOSTTY_ACTION_MOUSE_VISIBILITY:
             return true // ignore for now
+
+        case GHOSTTY_ACTION_TOGGLE_FULLSCREEN:
+            guard let view = view(fromTarget: target) else { return false }
+            DispatchQueue.main.async { view.window?.toggleFullScreen(nil) }
+            return true
+
+        case GHOSTTY_ACTION_TOGGLE_MAXIMIZE:
+            guard let view = view(fromTarget: target) else { return false }
+            DispatchQueue.main.async { view.window?.zoom(nil) }
+            return true
+
+        case GHOSTTY_ACTION_NEW_WINDOW, GHOSTTY_ACTION_NEW_TAB:
+            // Single window per process by design: a new terminal is a new
+            // ntty instance, st-style.
+            DispatchQueue.main.async { Runtime.spawnNewInstance() }
+            return true
 
         case GHOSTTY_ACTION_RING_BELL:
             DispatchQueue.main.async { NSSound.beep() }

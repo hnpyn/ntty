@@ -8,16 +8,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         surfaceView = SurfaceView()
 
+        let decorated = Runtime.shared.windowDecoration
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        if !decorated { style.insert(.fullSizeContentView) }
+
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: style,
             backing: .buffered,
             defer: false
         )
         window.title = "ntty"
+        window.collectionBehavior.insert(.fullScreenPrimary)
         window.tabbingMode = .disallowed
         window.delegate = self
         window.contentView = surfaceView
+
+        if !decorated {
+            // WezTerm window_decorations = "RESIZE" equivalent: no titlebar,
+            // still resizable, rounded corners kept.
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
+            window.standardWindowButton(.closeButton)?.isHidden = true
+            window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+            window.standardWindowButton(.zoomButton)?.isHidden = true
+        }
+
+        let opacity = Runtime.shared.backgroundOpacity
+        if opacity < 1 {
+            window.isOpaque = false
+            // Not .clear: the near-zero alpha matches Terminal.app's look
+            // (same trick Ghostty uses).
+            window.backgroundColor = .white.withAlphaComponent(0.001)
+            // Reads background-blur from config internally.
+            ghostty_set_window_background_blur(
+                Runtime.shared.app,
+                Unmanaged.passUnretained(window).toOpaque()
+            )
+        }
+
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(surfaceView)
@@ -70,14 +99,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
-// Minimal menu: just enough for cmd+q and app conventions.
+// Minimal menu: cmd+q, plus a Window menu so the system injects the
+// fullscreen / Move & Resize items (fn+ctrl+f and friends need this).
 func buildMenu() {
     let mainMenu = NSMenu()
+
     let appMenuItem = NSMenuItem()
     mainMenu.addItem(appMenuItem)
     let appMenu = NSMenu()
     appMenu.addItem(withTitle: "Quit ntty", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     appMenuItem.submenu = appMenu
+
+    let windowMenuItem = NSMenuItem()
+    mainMenu.addItem(windowMenuItem)
+    let windowMenu = NSMenu(title: "Window")
+    let fullscreen = NSMenuItem(
+        title: "Enter Full Screen",
+        action: #selector(NSWindow.toggleFullScreen(_:)),
+        keyEquivalent: "f"
+    )
+    fullscreen.keyEquivalentModifierMask = [.control, .command]
+    windowMenu.addItem(fullscreen)
+    windowMenuItem.submenu = windowMenu
+    NSApp.windowsMenu = windowMenu
+
     NSApp.mainMenu = mainMenu
 }
 

@@ -49,6 +49,10 @@ final class SurfaceView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
 
+    /// With a hidden titlebar the whole window is this view; never let a
+    /// drag move the window instead of selecting text.
+    override var mouseDownCanMoveWindow: Bool { false }
+
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         wantsLayer = true
@@ -358,9 +362,20 @@ final class SurfaceView: NSView {
         guard event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control) else {
             return false
         }
-        // Let cmd+q hit the application menu.
+        // fn-modified combos are system window shortcuts (fn+ctrl+f
+        // fullscreen, fn+ctrl+arrows tiling): let AppKit have them. If
+        // nothing claims one, it comes back to us as a normal keyDown.
+        if event.modifierFlags.contains(.function) {
+            return false
+        }
+        // Let cmd+q hit the application menu, ctrl+cmd+f the Window menu.
         if event.modifierFlags.contains(.command),
            event.charactersIgnoringModifiers == "q" {
+            return false
+        }
+        if event.modifierFlags.contains(.command),
+           event.modifierFlags.contains(.control),
+           event.charactersIgnoringModifiers == "f" {
             return false
         }
         keyDown(with: event)
