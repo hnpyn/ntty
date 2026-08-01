@@ -217,8 +217,16 @@ final class SurfaceView: NSView {
     override func rightMouseDragged(with event: NSEvent) { sendMousePos(event) }
     override func otherMouseDragged(with event: NSEvent) { sendMousePos(event) }
 
+    override func mouseEntered(with event: NSEvent) {
+        // Reset position after mouseExited's (-1, -1); hover/link state
+        // depends on the cursor being inside the viewport again.
+        sendMousePos(event)
+    }
+
     override func mouseExited(with event: NSEvent) {
         guard let surface else { return }
+        // Drags keep delivering mouseDragged outside the view; don't clear.
+        if NSEvent.pressedMouseButtons != 0 { return }
         // Negative position indicates the mouse left the surface.
         ghostty_surface_mouse_pos(surface, -1, -1, mods(event))
     }
@@ -355,29 +363,40 @@ final class SurfaceView: NSView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // Without menus, AppKit still routes cmd-modified keys here first.
-        // Send them through the normal key path so ghostty keybinds work.
+        // AppKit asks here first for menu key equivalents (⌘/⌃ combos).
+        // Only consume the event when it matches a Ghostty keybind; otherwise
+        // return false so system/menu shortcuts (⌘H, ⌘M, ⌘W, ⌘Q, …) work.
         guard event.type == .keyDown else { return false }
         guard let window, window.isKeyWindow, window.firstResponder === self else { return false }
-        guard event.modifierFlags.contains(.command) || event.modifierFlags.contains(.control) else {
-            return false
-        }
+        guard let surface else { return false }
+
         // fn-modified combos are system window shortcuts (fn+ctrl+f
-        // fullscreen, fn+ctrl+arrows tiling): let AppKit have them. If
-        // nothing claims one, it comes back to us as a normal keyDown.
+        // fullscreen, fn+ctrl+arrows tiling): let AppKit have them.
         if event.modifierFlags.contains(.function) {
             return false
         }
-        // Let cmd+q hit the application menu, ctrl+cmd+f the Window menu.
-        if event.modifierFlags.contains(.command),
-           event.charactersIgnoringModifiers == "q" {
-            return false
+
+        var keyEv = ghostty_input_key_s()
+        keyEv.action = GHOSTTY_ACTION_PRESS
+        keyEv.keycode = UInt32(event.keyCode)
+        keyEv.composing = false
+        keyEv.mods = ghosttyMods(event.modifierFlags)
+        keyEv.consumed_mods = ghosttyMods(
+            event.modifierFlags.subtracting([.control, .command])
+        )
+        keyEv.unshifted_codepoint = 0
+        if let chars = event.characters(byApplyingModifiers: []),
+           let cp = chars.unicodeScalars.first {
+            keyEv.unshifted_codepoint = cp.value
         }
-        if event.modifierFlags.contains(.command),
-           event.modifierFlags.contains(.control),
-           event.charactersIgnoringModifiers == "f" {
-            return false
+
+        var flags = ghostty_binding_flags_e(0)
+        let isBinding = (event.characters ?? "").withCString { ptr in
+            keyEv.text = ptr
+            return ghostty_surface_key_is_binding(surface, keyEv, &flags)
         }
+        guard isBinding else { return false }
+
         keyDown(with: event)
         return true
     }

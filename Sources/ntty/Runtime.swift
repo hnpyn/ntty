@@ -229,6 +229,7 @@ final class Runtime {
     ) -> Bool {
         guard let view = view(fromSurfaceUserdata: ud), let surface = view.surface else { return false }
         guard let str = NSPasteboard.general.string(forType: .string) else { return false }
+        // confirmed=false: core may still ask via confirm_read (paste protection / OSC 52).
         str.withCString { ptr in
             ghostty_surface_complete_clipboard_request(surface, ptr, state, false)
         }
@@ -241,9 +242,19 @@ final class Runtime {
         state: UnsafeMutableRawPointer?,
         request: ghostty_clipboard_request_e
     ) {
-        // M0: trust local usage, auto-confirm. Revisit for a prompt later.
-        guard let view = view(fromSurfaceUserdata: ud), let surface = view.surface, let string else { return }
-        ghostty_surface_complete_clipboard_request(surface, string, state, true)
+        // C string is only valid for this call; copy before hopping threads.
+        let contents = string.map { String(cString: $0) } ?? ""
+        guard let view = view(fromSurfaceUserdata: ud), let surface = view.surface else { return }
+
+        DispatchQueue.main.async {
+            let allowed = presentClipboardConfirm(contents: contents, request: request)
+            // Always complete with confirmed=true so the ask is not re-armed;
+            // deny sends empty data (Ghostty AppKit behavior).
+            let result = allowed ? contents : ""
+            result.withCString { ptr in
+                ghostty_surface_complete_clipboard_request(surface, ptr, state, true)
+            }
+        }
     }
 
     private static func onWriteClipboard(
@@ -254,19 +265,75 @@ final class Runtime {
         confirm: Bool
     ) {
         guard let content, len > 0 else { return }
-        // Only text/plain matters for us.
+        var text: String?
         for i in 0..<len {
             let item = content[i]
             guard let mime = item.mime, let data = item.data else { continue }
             if String(cString: mime) == "text/plain" {
-                let str = String(cString: data)
-                DispatchQueue.main.async {
-                    NSPasteboard.general.declareTypes([.string], owner: nil)
-                    NSPasteboard.general.setString(str, forType: .string)
-                }
-                return
+                text = String(cString: data)
+                break
             }
         }
+        guard let text else { return }
+
+        DispatchQueue.main.async {
+            if confirm {
+                guard presentClipboardConfirm(
+                    contents: text,
+                    request: GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE
+                ) else { return }
+            }
+            writePasteboard(text)
+        }
+    }
+
+    private static func writePasteboard(_ text: String) {
+        NSPasteboard.general.declareTypes([.string], owner: nil)
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// NSAlert confirm for paste protection / OSC 52. Returns true if allowed.
+    private static func presentClipboardConfirm(
+        contents: String,
+        request: ghostty_clipboard_request_e
+    ) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        let preview = clipboardPreview(contents)
+
+        switch request {
+        case GHOSTTY_CLIPBOARD_REQUEST_PASTE:
+            alert.messageText = "确认粘贴？"
+            alert.informativeText =
+                "粘贴内容可能包含会被执行的命令。\n\n\(preview)"
+            alert.addButton(withTitle: "粘贴")
+            alert.addButton(withTitle: "取消")
+        case GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ:
+            alert.messageText = "允许读取剪贴板？"
+            alert.informativeText =
+                "终端中的程序正在尝试读取剪贴板。\n\n\(preview)"
+            alert.addButton(withTitle: "允许")
+            alert.addButton(withTitle: "拒绝")
+        case GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE:
+            alert.messageText = "允许写入剪贴板？"
+            alert.informativeText =
+                "终端中的程序正在尝试写入剪贴板。\n\n\(preview)"
+            alert.addButton(withTitle: "允许")
+            alert.addButton(withTitle: "拒绝")
+        default:
+            alert.messageText = "确认剪贴板操作？"
+            alert.informativeText = preview
+            alert.addButton(withTitle: "允许")
+            alert.addButton(withTitle: "拒绝")
+        }
+
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    private static func clipboardPreview(_ text: String, limit: Int = 500) -> String {
+        guard text.count > limit else { return text }
+        let end = text.index(text.startIndex, offsetBy: limit)
+        return String(text[..<end]) + "\n…"
     }
 
     private static func onCloseSurface(_ ud: UnsafeMutableRawPointer?, processAlive: Bool) {
