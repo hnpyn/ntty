@@ -1,9 +1,10 @@
-# ntty — n's teletype. 当其无，有器之用。
+# ntty — n's teletype. Minimal macOS terminal on libghostty.
 
 DIST    := dist/ntty.app
 APPDIR  := $(HOME)/Applications
 SHARE   := vendor/ghostty/zig-out/share
-ICONSET := $(shell mktemp -d)/ntty.iconset
+ICONSET_DIR := $(shell mktemp -d)
+ICONSET     := $(ICONSET_DIR)/ntty.iconset
 
 .PHONY: release bundle install run clean vendor
 
@@ -28,6 +29,7 @@ assets/ntty.icns: assets/icon_1024.png
 	sips -z 512 512   $< --out $(ICONSET)/icon_512x512.png
 	cp $< $(ICONSET)/icon_512x512@2x.png
 	iconutil -c icns $(ICONSET) -o $@
+	rm -rf $(ICONSET_DIR)
 
 # --- bundle -------------------------------------------------------------
 
@@ -57,5 +59,5 @@ clean:
 vendor:
 	cd vendor/ghostty && env -u http_proxy -u https_proxy -u all_proxy \
 		zig build -Demit-xcframework -Dxcframework-target=native \
-		-Demit-macos-app=false -Doptimize=ReleaseFast || true
+		-Demit-macos-app=false -Doptimize=ReleaseFast
 	@test -f vendor/ghostty/zig-out/lib/libghostty.a && echo "libghostty.a OK"

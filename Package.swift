@@ -1,5 +1,9 @@
 // swift-tools-version:5.9
+import Foundation
 import PackageDescription
+
+// Link paths relative to the package root, not the working directory.
+let packageRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 
 let package = Package(
     name: "ntty",
@@ -12,7 +16,7 @@ let package = Package(
             path: "Sources/ntty",
             linkerSettings: [
                 .unsafeFlags([
-                    "-L", "vendor/ghostty/zig-out/lib",
+                    "-L", packageRoot + "/vendor/ghostty/zig-out/lib",
                 ]),
                 .linkedLibrary("ghostty"),
                 .linkedLibrary("c++"),

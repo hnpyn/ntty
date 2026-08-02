@@ -4,8 +4,8 @@ import CGhostty
 /// Owns the libghostty app instance and bridges its runtime callbacks
 /// to AppKit. ntty is single-window/single-surface by design, so this
 /// is a plain singleton.
-final class Runtime {
-    static var shared: Runtime!
+final class GhosttyRuntime {
+    static let shared = GhosttyRuntime()
 
     let app: ghostty_app_t
     let config: ghostty_config_t
@@ -25,7 +25,7 @@ final class Runtime {
                 candidates.append(bundled)
             }
             // Dev fallback: the vendored build in the repo.
-            let root = URL(fileURLWithPath: #filePath) // .../Sources/ntty/Runtime.swift
+            let root = URL(fileURLWithPath: #filePath) // .../Sources/ntty/GhosttyRuntime.swift
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
@@ -56,16 +56,17 @@ final class Runtime {
             }
         }
         self.config = cfg
+        self.windowStepResize = Self.boolConfig(cfg, key: "window-step-resize", default: false)
 
         var runtime = ghostty_runtime_config_s(
             userdata: nil,
             supports_selection_clipboard: false,
-            wakeup_cb: { _ in Runtime.onWakeup() },
-            action_cb: { app, target, action in Runtime.onAction(app, target: target, action: action) },
-            read_clipboard_cb: { ud, loc, state in Runtime.onReadClipboard(ud, location: loc, state: state) },
-            confirm_read_clipboard_cb: { ud, str, state, req in Runtime.onConfirmReadClipboard(ud, string: str, state: state, request: req) },
-            write_clipboard_cb: { ud, loc, content, len, confirm in Runtime.onWriteClipboard(ud, location: loc, content: content, len: len, confirm: confirm) },
-            close_surface_cb: { ud, alive in Runtime.onCloseSurface(ud, processAlive: alive) }
+            wakeup_cb: { _ in GhosttyRuntime.onWakeup() },
+            action_cb: { app, target, action in GhosttyRuntime.onAction(app, target: target, action: action) },
+            read_clipboard_cb: { ud, loc, state in GhosttyRuntime.onReadClipboard(ud, location: loc, state: state) },
+            confirm_read_clipboard_cb: { ud, str, state, req in GhosttyRuntime.onConfirmReadClipboard(ud, string: str, state: state, request: req) },
+            write_clipboard_cb: { ud, loc, content, len, confirm in GhosttyRuntime.onWriteClipboard(ud, location: loc, content: content, len: len, confirm: confirm) },
+            close_surface_cb: { ud, alive in GhosttyRuntime.onCloseSurface(ud, processAlive: alive) }
         )
         guard let app = ghostty_app_new(&runtime, cfg) else {
             fatalError("ghostty_app_new failed")
@@ -94,9 +95,15 @@ final class Runtime {
 
     /// window-step-resize: only snap resize to cell grid when enabled
     /// (ghostty default is false; snapping also breaks system Fill/zoom).
-    var windowStepResize: Bool {
-        var v = false
-        let key = "window-step-resize"
+    /// Read once at startup: consulted on every CELL_SIZE action.
+    let windowStepResize: Bool
+
+    private static func boolConfig(
+        _ config: ghostty_config_t,
+        key: String,
+        default value: Bool
+    ) -> Bool {
+        var v = value
         _ = ghostty_config_get(config, &v, key, UInt(key.utf8.count))
         return v
     }
@@ -105,7 +112,7 @@ final class Runtime {
         ghostty_app_tick(app)
     }
 
-    func setFocus(_ focused: Bool) {
+    func setAppFocus(_ focused: Bool) {
         ghostty_app_set_focus(app, focused)
     }
 
@@ -140,7 +147,7 @@ final class Runtime {
     // MARK: - Callbacks
 
     private static func onWakeup() {
-        DispatchQueue.main.async { Runtime.shared?.tick() }
+        DispatchQueue.main.async { GhosttyRuntime.shared.tick() }
     }
 
     private static func onAction(
@@ -166,8 +173,8 @@ final class Runtime {
             DispatchQueue.main.async {
                 let scale = view.window?.backingScaleFactor ?? 2
                 let points = NSSize(width: CGFloat(size.width) / scale, height: CGFloat(size.height) / scale)
-                Runtime.shared.cellSize = points
-                if Runtime.shared.windowStepResize {
+                GhosttyRuntime.shared.cellSize = points
+                if GhosttyRuntime.shared.windowStepResize {
                     view.window?.contentResizeIncrements = points
                 }
             }
@@ -206,7 +213,7 @@ final class Runtime {
         case GHOSTTY_ACTION_NEW_WINDOW, GHOSTTY_ACTION_NEW_TAB:
             // Single window per process by design: a new terminal is a new
             // ntty instance, st-style.
-            DispatchQueue.main.async { Runtime.spawnNewInstance() }
+            DispatchQueue.main.async { GhosttyRuntime.spawnNewInstance() }
             return true
 
         case GHOSTTY_ACTION_RING_BELL:
@@ -303,28 +310,28 @@ final class Runtime {
 
         switch request {
         case GHOSTTY_CLIPBOARD_REQUEST_PASTE:
-            alert.messageText = "确认粘贴？"
+            alert.messageText = "Confirm paste?"
             alert.informativeText =
-                "粘贴内容可能包含会被执行的命令。\n\n\(preview)"
-            alert.addButton(withTitle: "粘贴")
-            alert.addButton(withTitle: "取消")
+                "The pasted content may contain commands that would be executed.\n\n\(preview)"
+            alert.addButton(withTitle: "Paste")
+            alert.addButton(withTitle: "Cancel")
         case GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ:
-            alert.messageText = "允许读取剪贴板？"
+            alert.messageText = "Allow clipboard read?"
             alert.informativeText =
-                "终端中的程序正在尝试读取剪贴板。\n\n\(preview)"
-            alert.addButton(withTitle: "允许")
-            alert.addButton(withTitle: "拒绝")
+                "A program in the terminal is trying to read the clipboard.\n\n\(preview)"
+            alert.addButton(withTitle: "Allow")
+            alert.addButton(withTitle: "Deny")
         case GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE:
-            alert.messageText = "允许写入剪贴板？"
+            alert.messageText = "Allow clipboard write?"
             alert.informativeText =
-                "终端中的程序正在尝试写入剪贴板。\n\n\(preview)"
-            alert.addButton(withTitle: "允许")
-            alert.addButton(withTitle: "拒绝")
+                "A program in the terminal is trying to write the clipboard.\n\n\(preview)"
+            alert.addButton(withTitle: "Allow")
+            alert.addButton(withTitle: "Deny")
         default:
-            alert.messageText = "确认剪贴板操作？"
+            alert.messageText = "Confirm clipboard action?"
             alert.informativeText = preview
-            alert.addButton(withTitle: "允许")
-            alert.addButton(withTitle: "拒绝")
+            alert.addButton(withTitle: "Allow")
+            alert.addButton(withTitle: "Deny")
         }
 
         return alert.runModal() == .alertFirstButtonReturn

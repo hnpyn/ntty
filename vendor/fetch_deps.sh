@@ -1,9 +1,11 @@
 #!/bin/zsh
-# Fetch zig deps that fail behind GFW: download via curl (proxy), insert
-# into zig's global cache via `zig fetch <file>`. Iterate until converged.
+# Fetch zig deps that fail behind a proxy/firewall: download via curl
+# (proxy), insert into zig's global cache via `zig fetch <file>`.
+# Iterate until converged. Override the proxy with NTTY_PROXY.
 set -u
-cd ~/Workspace/repos/ntty/vendor/ghostty
-PROXY=http://127.0.0.1:7897
+VENDOR="$(cd "$(dirname "$0")" && pwd)"
+cd "$VENDOR/ghostty"
+PROXY="${NTTY_PROXY:-http://127.0.0.1:7897}"
 TMP=$(mktemp -d)
 for round in 1 2 3 4 5 6 7 8; do
   echo "=== round $round ==="

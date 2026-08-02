@@ -1,70 +1,83 @@
 # ntty
 
-n's teletype. 当其无，有器之用。
+n's teletype.[^1]
 
-macOS 上的极简终端：Swift/AppKit 壳 + [libghostty](https://github.com/ghostty-org/ghostty)。  
-单进程单窗口，无标签、无分屏、无内建 SSH——需要新窗口就再开一个 ntty。
+A minimal macOS terminal: a thin Swift/AppKit shell over
+[libghostty](https://github.com/ghostty-org/ghostty).
+One process, one window. No tabs, no splits, no built-in SSH — need another
+terminal? Launch another ntty.
 
-## 要求
+## Requirements
 
 - macOS 13+
-- Xcode Command Line Tools（Swift、`sips`、`iconutil`、`codesign`）
-- [Zig](https://ziglang.org/) 0.16+（`brew install zig`）
+- Xcode Command Line Tools (Swift, `sips`, `iconutil`, `codesign`)
+- [Zig](https://ziglang.org/) 0.16+ (`brew install zig`)
 
-## 安装
+## Install
 
 ```bash
 git clone https://github.com/hnpyn/ntty.git
 cd ntty
 
-# 拉取并编译 vendored libghostty（首次较久）
+# Fetch and build the vendored libghostty (slow the first time)
 ./vendor/setup.sh
 
-# release bundle → ~/Applications/ntty.app
+# Release bundle → ~/Applications/ntty.app
 make install
 ```
 
-打开：
+Launch:
 
 ```bash
 open ~/Applications/ntty.app
 ```
 
-仅本地试跑、不写入 Applications：
+Local-only run, without installing into Applications:
 
 ```bash
 make run
 ```
 
-> `vendor/ghostty/` 不进 git。换机器或清掉 vendor 后，重新跑 `./vendor/setup.sh`。  
-> 若依赖拉取失败（例如网络限制），可再试 `./vendor/fetch_deps.sh`（按需改其中的代理与路径）。
+> `vendor/ghostty/` is not committed. On a fresh machine (or after wiping
+> vendor), re-run `./vendor/setup.sh`.
+> If dependency fetching fails (e.g. network restrictions), retry with
+> `./vendor/fetch_deps.sh`. It downloads deps through the proxy in
+> `NTTY_PROXY` (default `http://127.0.0.1:7897`) into zig's cache.
 
-## 配置
+## Configuration
 
-可选，Ghostty 语法：
+Optional, Ghostty syntax:
 
 ```
 ~/.config/ntty/config
 ```
 
-常用项与 Ghostty 相同，例如 `background-opacity`、`background-blur`、`window-decoration`、`font-family`、keybind 等。说明见 [Ghostty 配置文档](https://ghostty.org/docs/config)。
+Settings are the same as Ghostty's, e.g. `background-opacity`,
+`background-blur`, `window-decoration`, `font-family`, keybinds. See the
+[Ghostty configuration docs](https://ghostty.org/docs/config).
 
-## Make 目标
+## Make targets
 
-| 目标 | 作用 |
-|------|------|
-| `make vendor` | 仅重建 `libghostty.a` |
+| Target | Purpose |
+|--------|---------|
+| `make vendor` | Rebuild `libghostty.a` only |
 | `make release` | `swift build -c release` |
-| `make bundle` | 生成 `dist/ntty.app` |
-| `make install` | 安装到 `~/Applications/ntty.app` |
-| `make run` | 打包并打开 `dist/ntty.app` |
-| `make clean` | 清理 `.build` / `dist` |
+| `make bundle` | Produce `dist/ntty.app` |
+| `make install` | Install to `~/Applications/ntty.app` |
+| `make run` | Bundle and open `dist/ntty.app` |
+| `make clean` | Clean `.build` / `dist` |
 
-## 设计取舍
+## Design choices
 
-- **有**：PTY、Metal 渲染、字体、IME、keybind、剪贴板确认（粘贴防护 / OSC 52）、透明与模糊窗口等，能力来自 libghostty
-- **无**：标签、分屏、会话恢复、内建复用器——刻意不做；`new_window` / `new_tab` 会再拉起一个 ntty 进程
+- **Has**: PTY, Metal rendering, fonts, IME, keybinds, clipboard confirmation
+  (paste protection / OSC 52), transparent and blurred windows — capabilities
+  come from libghostty.
+- **Doesn't have**: tabs, splits, session restore, built-in multiplexer —
+  deliberately absent; `new_window` / `new_tab` spawn another ntty process.
 
-## 许可
+## License
 
-MIT。终端核心来自 Ghostty（见其仓库许可）。
+MIT. Terminal core from Ghostty (see its repository license).
+
+[^1]: 当其无，有器之用。— "It is precisely where there is nothing that the
+      usefulness of the vessel lies." (Laozi, *Tao Te Ching*, ch. 11)

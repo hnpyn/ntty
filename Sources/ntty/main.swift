@@ -1,14 +1,15 @@
 import AppKit
+import CoreServices
 import CGhostty
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class NTAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     var surfaceView: SurfaceView!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         surfaceView = SurfaceView()
 
-        let decorated = Runtime.shared.windowDecoration
+        let decorated = GhosttyRuntime.shared.windowDecoration
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
         if !decorated { style.insert(.fullSizeContentView) }
 
@@ -34,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.standardWindowButton(.zoomButton)?.isHidden = true
         }
 
-        let opacity = Runtime.shared.backgroundOpacity
+        let opacity = GhosttyRuntime.shared.backgroundOpacity
         if opacity < 1 {
             window.isOpaque = false
             // Not .clear: the near-zero alpha matches Terminal.app's look
@@ -42,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.backgroundColor = .white.withAlphaComponent(0.001)
             // Reads background-blur from config internally.
             ghostty_set_window_background_blur(
-                Runtime.shared.app,
+                GhosttyRuntime.shared.app,
                 Unmanaged.passUnretained(window).toOpaque()
             )
         }
@@ -51,8 +52,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(surfaceView)
 
-        NSApp.activate(ignoringOtherApps: true)
-        Runtime.shared.tick()
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        GhosttyRuntime.shared.tick()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -60,10 +65,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let app = Runtime.shared?.app, ghostty_app_needs_confirm_quit(app) else {
-            return .terminateNow
+        // No visible window (e.g. the last one was just closed and
+        // windowShouldClose already confirmed): don't ask again.
+        if NSApp.windows.allSatisfy({ !$0.isVisible }) { return .terminateNow }
+
+        // Logout/restart/shutdown: never block the session from ending.
+        if isSystemSessionEnding() { return .terminateNow }
+
+        // Confirm quit only when a process is still running.
+        guard !ghostty_app_needs_confirm_quit(GhosttyRuntime.shared.app) else {
+            return confirmQuit() ? .terminateNow : .terminateCancel
         }
-        return confirmQuit() ? .terminateNow : .terminateCancel
+        return .terminateNow
+    }
+
+    /// True when the quit was requested by the system (logout, restart,
+    /// shutdown) rather than by the user.
+    private func isSystemSessionEnding() -> Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent,
+              let keyword = AEKeyword("why?"), // kAEQuitReason attribute
+              let why = event.attributeDescriptor(forKeyword: keyword)
+        else { return false }
+        switch why.typeCodeValue {
+        case kAEShutDown, kAERestart, kAEReallyLogOut:
+            return true
+        default:
+            return false
+        }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -75,22 +103,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func confirmQuit() -> Bool {
         let alert = NSAlert()
-        alert.messageText = "退出 ntty？"
-        alert.informativeText = "终端里仍有进程在运行。"
-        alert.addButton(withTitle: "退出")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = "Quit ntty?"
+        alert.informativeText = "A process is still running in this terminal."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
         alert.alertStyle = .warning
         return alert.runModal() == .alertFirstButtonReturn
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        Runtime.shared.setFocus(true)
-        surfaceView?.setFocus(true)
+        surfaceView?.setFocused(true)
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        surfaceView?.setFocus(false)
-        Runtime.shared.setFocus(false)
+        surfaceView?.setFocused(false)
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -128,12 +154,10 @@ func buildMenu() {
 
 // MARK: - Entry point
 
-Runtime.shared = Runtime()
-
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 buildMenu()
 
-let delegate = AppDelegate()
+let delegate = NTAppDelegate()
 app.delegate = delegate
 app.run()
