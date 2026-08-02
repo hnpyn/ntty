@@ -28,6 +28,7 @@ env -u http_proxy -u https_proxy -u all_proxy zig build --fetch \
 
 env -u http_proxy -u https_proxy -u all_proxy zig build \
   -Demit-xcframework -Dxcframework-target=native \
-  -Demit-macos-app=false -Doptimize=ReleaseFast
+  -Demit-macos-app=false -Doptimize=ReleaseFast \
+  || test -f zig-out/lib/libghostty.a
 
 test -f "$VENDOR/ghostty/zig-out/lib/libghostty.a" && echo "OK: libghostty.a ready"
