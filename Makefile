@@ -60,7 +60,8 @@ clean:
 # packaging step fails; the static lib itself is built fine, so fall back
 # to asserting the artifact.
 vendor:
-	cd vendor/ghostty && env -u http_proxy -u https_proxy -u all_proxy \
+	cd vendor/ghostty && rm -f zig-out/lib/libghostty.a && \
+		env -u http_proxy -u https_proxy -u all_proxy \
 		zig build -Demit-xcframework -Dxcframework-target=native \
 		-Demit-macos-app=false -Doptimize=ReleaseFast \
 		|| test -f zig-out/lib/libghostty.a

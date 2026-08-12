@@ -18,7 +18,11 @@ git checkout "$PIN"
 
 for p in "$VENDOR"/patches/*.patch; do
   echo "applying $(basename "$p")"
-  git apply --check "$p" && git apply "$p" || echo "  (already applied, skipping)"
+  if git apply --check --reverse "$p" 2>/dev/null; then
+    echo "  (already applied, skipping)"
+  else
+    git apply --check "$p" && git apply "$p"
+  fi
 done
 
 # Fetch deps. Ghostty's own mirror rejects proxied CONNECT, so fetch runs
@@ -26,6 +30,7 @@ done
 env -u http_proxy -u https_proxy -u all_proxy zig build --fetch \
   -Demit-xcframework -Dxcframework-target=native || "$VENDOR/fetch_deps.sh"
 
+rm -f zig-out/lib/libghostty.a
 env -u http_proxy -u https_proxy -u all_proxy zig build \
   -Demit-xcframework -Dxcframework-target=native \
   -Demit-macos-app=false -Doptimize=ReleaseFast \
