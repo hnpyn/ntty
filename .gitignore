@@ -5,3 +5,5 @@ assets/icon_1024.png
 assets/ntty.icns
 .DS_Store
 vendor/ghostty/
+.qoder/
+.cursor/

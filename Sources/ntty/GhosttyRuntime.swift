@@ -161,6 +161,13 @@ final class GhosttyRuntime {
             ghostty_surface_draw(surface)
             return true
 
+        case GHOSTTY_ACTION_RELOAD_CONFIG:
+            // Only soft reloads (light/dark switch); config file is read once.
+            guard action.action.reload_config.soft,
+                  target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface else { return false }
+            ghostty_surface_update_config(surface, GhosttyRuntime.shared.config)
+            return true
+
         case GHOSTTY_ACTION_SET_TITLE:
             guard let view = view(fromTarget: target), let cTitle = action.action.set_title.title else { return false }
             let title = String(cString: cTitle)

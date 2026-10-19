@@ -39,6 +39,7 @@ final class SurfaceView: NSView {
             fatalError("ghostty_surface_new failed")
         }
         self.surface = surface
+        updateColorScheme()
     }
 
     required init?(coder: NSCoder) { fatalError("unsupported") }
@@ -90,6 +91,17 @@ final class SurfaceView: NSView {
         let scaled = convertToBacking(bounds.size)
         guard scaled.width > 0, scaled.height > 0 else { return }
         ghostty_surface_set_size(surface, UInt32(scaled.width), UInt32(scaled.height))
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColorScheme()
+    }
+
+    private func updateColorScheme() {
+        guard let surface else { return }
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ghostty_surface_set_color_scheme(surface, dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT)
     }
 
     override func updateTrackingAreas() {
