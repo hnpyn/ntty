@@ -123,6 +123,13 @@ final class NTAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let surface = surfaceView?.surface else { return }
         ghostty_surface_set_occlusion(surface, window.occlusionState.contains(.visible))
     }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        surfaceView?.updateDisplayID()
+        DispatchQueue.main.async { [weak self] in
+            self?.surfaceView?.viewDidChangeBackingProperties()
+        }
+    }
 }
 
 // Minimal menu: cmd+q, plus a Window menu so the system injects the

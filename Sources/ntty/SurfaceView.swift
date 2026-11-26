@@ -54,13 +54,18 @@ final class SurfaceView: NSView {
         super.viewDidMoveToWindow()
         guard let window else { return }
         window.makeFirstResponder(self)
-        if let screen = window.screen,
-           let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
-           let surface {
-            ghostty_surface_set_display_id(surface, number.uint32Value)
-        }
+        updateDisplayID()
         updateScale()
         updateSurfaceSize()
+    }
+
+    func updateDisplayID() {
+        guard let surface,
+              let screen = window?.screen,
+              let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+            return
+        }
+        ghostty_surface_set_display_id(surface, number.uint32Value)
     }
 
     override func setFrameSize(_ newSize: NSSize) {
